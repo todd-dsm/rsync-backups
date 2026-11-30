@@ -91,11 +91,30 @@ rmdir /tmp/emptydir
 
 # backup $HOME with logging
 printf '\n%s\n' "Backing up $HOME:"
-if ! rsync $rsync_opts $log_opts "$HOME/" "$backup_dest/$USER/current"; then
-    printf '\n%4s%s\n\n' '' "Backup failed with exit code: $?"
-    exit 1
-else
-    printf '\n%4s%s\n\n' '' "Backup complete: $(date)"
-fi
+# Capture rsync's real exit code; `if ! rsync` would leave $? as 0.
+log_file="${log_opts#--log-file=}"
+log_start=$(( $(wc -l < "$log_file" 2>/dev/null || echo 0) + 1 ))  # log appends; show only this run
+rc=0
+rsync $rsync_opts $log_opts "$HOME/" "$backup_dest/$USER/current" || rc=$?
+
+case $rc in
+    0)
+        printf '\n%4s%s\n\n' '' "Backup complete: $(date)"
+        ;;
+    23|24)
+        # 23: some files unreadable; 24: some files vanished mid-run.
+        # Everything else was copied, so report the misses instead of failing.
+        printf '\n%4s%s\n' '' "Backup complete with warnings (rsync code $rc): $(date)"
+        printf '%4s%s\n' '' "Files not backed up (from $log_file):"
+        tail -n +"$log_start" "$log_file" | grep -E 'rsync: .*(failed|vanished)' \
+            | sed 's/^.*rsync: /      /' | tail -n 20 || true
+        printf '\n'
+        exit "$rc"
+        ;;
+    *)
+        printf '\n%4s%s\n\n' '' "Backup failed with exit code: $rc"
+        exit "$rc"
+        ;;
+esac
 
 exit 0
